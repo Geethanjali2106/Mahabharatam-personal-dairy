@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mahabharata Chat</title>
+  <style>
+    :root { color-scheme: light; --ink:#25251f; --muted:#696b61; --paper:#f7f5ee; --card:#fffefa; --line:#e6e1d5; --accent:#9d4c2e; --soft:#f0ece2; }
+    * { box-sizing:border-box; } body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.55 system-ui,sans-serif; }
+    .shell { max-width:880px; min-height:100dvh; margin:0 auto; display:flex; flex-direction:column; padding:28px 18px 20px; }
+    header { padding:12px 4px 18px; border-bottom:1px solid var(--line); } h1 { margin:0; font:600 clamp(1.8rem,5vw,2.6rem)/1.15 Georgia,serif; letter-spacing:-.025em; }
+    .sub { margin:8px 0 0; color:var(--muted); font-size:.93rem; } .status { color:var(--muted); font-size:.84rem; margin:10px 4px; }
+    #chat { flex:1; padding:16px 0 24px; } .message { padding:16px 18px; margin:12px 0; border-radius:14px; max-width:88%; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .assistant { background:var(--card); border:1px solid var(--line); margin-right:auto; } .user { background:var(--soft); margin-left:auto; }
+    .label { color:var(--muted); font-size:.76rem; font-weight:700; letter-spacing:.05em; text-transform:uppercase; margin-bottom:5px; }
+    details { border-top:1px solid var(--line); margin-top:14px; padding-top:10px; } summary { cursor:pointer; color:var(--accent); font-weight:600; }
+    .source { padding:10px 0; border-bottom:1px solid var(--line); } .source:last-child { border-bottom:0; } .source-title { font-weight:650; font-size:.88rem; } .source-text { color:#4c4d47; font-size:.9rem; margin:6px 0 0; }
+    form { position:sticky; bottom:0; background:var(--paper); padding:12px 0 4px; border-top:1px solid var(--line); }
+    .composer { display:flex; gap:10px; align-items:end; padding:7px; border:1px solid #d8d2c4; background:var(--card); border-radius:14px; box-shadow:0 4px 18px #2b26140d; }
+    textarea { flex:1; min-height:48px; max-height:180px; resize:vertical; border:0; outline:0; background:transparent; padding:10px; font:inherit; color:var(--ink); }
+    button { border:0; border-radius:9px; background:var(--accent); color:#fff; padding:11px 17px; font:600 15px system-ui; cursor:pointer; }
+    button:disabled { opacity:.55; cursor:wait; } .help { margin:7px 7px 0; color:var(--muted); font-size:.78rem; }
+    .error { color:#9e2d23; } .typing { color:var(--muted); font-style:italic; }
+    @media(max-width:600px) { .shell { padding:16px 12px; } .message { max-width:96%; padding:13px; } button { padding:10px 13px; } }
+  </style>
+</head>
+<body><main class="shell">
+  <header><h1>Mahabharata Chat</h1><p class="sub">Ask about characters, events, themes, or a passage. Answers are grounded in the included Ganguli translation.</p></header>
+  <p id="status" class="status">Loading the built-in knowledge index…</p>
+  <section id="chat" aria-live="polite">
+    <article class="message assistant"><div class="label">Mahabharata guide</div><div>Hi. Ask me about the story, its characters, or themes such as duty, justice, grief, and loyalty. I’ll search the included text and cite the passages I use.</div></article>
+  </section>
+  <form id="chatForm"><div class="composer"><textarea id="question" aria-label="Message" placeholder="Ask a question…" rows="1" required></textarea><button id="send" type="submit">Send</button></div><p class="help">The four-volume source index loads automatically. Groq generates answers from retrieved passages.</p></form>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const history = [];
+  const chat = $('chat');
+  function escapeHtml(value) { return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch])); }
+  function addMessage(role, content, sources = []) {
+    const article = document.createElement('article'); article.className = `message ${role}`;
+    const label = document.createElement('div'); label.className = 'label'; label.textContent = role === 'user' ? 'You' : 'Mahabharata guide';
+    const body = document.createElement('div'); body.textContent = content;
+    article.append(label, body);
+    if (sources.length) {
+      const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = `Sources (${sources.length})`; details.append(summary);
+      for (const source of sources) {
+        const item = document.createElement('div'); item.className = 'source';
+        const title = document.createElement('div'); title.className = 'source-title'; title.textContent = `[${source.id}] ${source.source}, chunk ${source.chunk}`;
+        const text = document.createElement('p'); text.className = 'source-text'; text.textContent = source.text;
+        item.append(title, text); details.append(item);
+      }
+      article.append(details);
+    }
+    chat.append(article); chat.scrollTop = chat.scrollHeight; window.scrollTo({top:document.body.scrollHeight, behavior:'smooth'});
+    return article;
+  }
+  async function refreshStatus() {
+    try {
+      const response = await fetch('/api/status'); const info = await response.json();
+      $('status').textContent = `${info.passages.toLocaleString()} passages ready from ${info.source_files} source volumes · in-memory BM25 retrieval · ${info.groq_configured ? `Groq: ${info.groq_model}` : 'Groq API key needed'}`;
+      if (!info.groq_configured) { $('status').classList.add('error'); $('send').disabled = true; }
+    } catch { $('status').textContent = 'Could not connect to the local app.'; $('status').classList.add('error'); }
+  }
+  $('chatForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const question = $('question').value.trim(); if (!question) return;
+    addMessage('user', question); $('question').value = ''; $('send').disabled = true;
+    const pending = addMessage('assistant', 'Searching the source text and preparing an answer…'); pending.querySelector('div:last-child').classList.add('typing');
+    try {
+      const response = await fetch('/api/ask', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({question, history})});
+      const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'The request failed.');
+      pending.remove(); addMessage('assistant', data.answer, data.sources || []);
+      history.push({role:'user', content:question}, {role:'assistant', content:data.answer});
+      if (history.length > 12) history.splice(0, history.length - 12);
+    } catch (error) { pending.remove(); const message = addMessage('assistant', error.message); message.classList.add('error'); }
+    finally { $('send').disabled = false; $('question').focus(); }
+  });
+  $('question').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); $('chatForm').requestSubmit(); } });
+  refreshStatus();
+</script></body>
+</html>
